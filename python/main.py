@@ -27,6 +27,8 @@ KEY = os.environ["CT_API_KEY"]
 COMMIT8 = os.environ["RACE_COMMIT8"]
 STATE_PATH = os.environ.get("STATE_PATH", "/tmp/opt-state.json")
 DEADLINE = datetime(2027, 1, 4, 21, 30, tzinfo=timezone.utc)
+# Risk budgets are max-loss dollars per structure, not notional:
+# BTC $1,200 + ETH $800 caps a correlated breach near 2% of equity.
 UNDERLYINGS = {
     "BTC": {"pred": "BTC-USD", "kraken": "XBTUSD", "index": "btc_usd",
             "risk": 1200.0, "step": 0.01, "cap": 0.8, "dec": 2},
