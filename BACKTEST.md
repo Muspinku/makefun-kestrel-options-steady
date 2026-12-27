@@ -16,7 +16,8 @@ Findings:
   move MPPM over five splits.
 - Width 6% beats 4%: fewer fee dollars per credit, gentler tail.
 
-Live skew: put short 7% below spot, call short 9% above (uptrend),
-wings 6% beyond. Caveat: simulation, not a promise; a volatility
+Live selection scans quoted clean spreads (<=9.9% of mid):
+far-OTM wings quote 15-30% wide and predicted refuses >10%,
+so the bot takes the best credit/width pair available. Caveat: simulation, not a promise; a volatility
 spike to IV levels makes premium selling roughly break-even to
 negative — hence the 2% correlated max-loss cap and hard stops.

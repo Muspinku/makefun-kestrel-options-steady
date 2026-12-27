@@ -11,8 +11,9 @@ trading-day splits. Paid places need MPPM > 0.
 ## Strategy
 - Edge: Deribit BTC/ETH implied vol (~59-62%) vs recent realised
   vol (~35-45% annualised) — sellers collect the variance premium.
-- Structure: iron condors only (defined risk, never naked). Short
-  strikes ~7% below / 9% above spot, wings ~6% further out,
+- Structure: iron condors only (defined risk, never naked). Short strikes 3.5-10% out of the money chosen from clean
+  quoted spreads (far wings are too wide to fill), wings
+  1.5-7% beyond, maximising credit/width,
   expiry 2-9 days, BTC + ETH USDC options (24/7, cash-settled).
 - Sizing: max-loss budget ~1.2% equity (BTC) + ~0.8% (ETH);
   correlated breach capped near 2% of equity.

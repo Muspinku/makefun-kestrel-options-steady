@@ -130,8 +130,8 @@ def tradable_symbols(pred_underlying):
             break
     return out
 
-def pick_leg(chain, prefix, exp_label, typ, target_strike):
-    best = None
+def clean_strikes(chain, prefix, exp_label, typ):
+    out = []
     for name, q in chain.items():
         if not name.startswith(f"{prefix}_USDC-{exp_label}-"):
             continue
@@ -141,13 +141,38 @@ def pick_leg(chain, prefix, exp_label, typ, target_strike):
         bid, ask = q.get("bid_price"), q.get("ask_price")
         if not bid or not ask or ask <= bid:
             continue
-        mid = (bid + ask) / 2
-        if (ask - bid) / mid > 0.09:  # predicted refuses spread >10% mid
+        if (ask - bid) / ((bid + ask) / 2) > 0.099:
+            continue  # predicted refuses spread over 10% of mid
+        out.append({"symbol": name, "strike": parsed[1], "type": typ,
+                    "bid": bid, "ask": ask, "iv": q.get("mark_iv") or 0})
+    return sorted(out, key=lambda x: x["strike"])
+
+def pick_spread(chain, prefix, exp_label, typ, spot):
+    """Best clean credit spread: short 3.5-10% OTM, wing 1.5-7% beyond,
+    maximising credit/width discounted for close short strikes."""
+    strikes = clean_strikes(chain, prefix, exp_label, typ)
+    best = None
+    for short in strikes:
+        dist = (spot - short["strike"]) / spot if typ == "P" else (short["strike"] - spot) / spot
+        if not (0.035 <= dist <= 0.10):
             continue
-        dist = abs(parsed[1] - target_strike)
-        if best is None or dist < best[0]:
-            best = (dist, name, parsed[1], bid, ask, q.get("mark_iv") or 0)
-    return best[1:] if best else None
+        for wing in strikes:
+            width = (short["strike"] - wing["strike"]) if typ == "P" else (wing["strike"] - short["strike"])
+            if not (0.015 * spot <= width <= 0.07 * spot):
+                continue
+            credit = short["bid"] - wing["ask"]
+            if credit <= 0:
+                continue
+            ratio = credit / width
+            if ratio < 0.10:
+                continue
+            score = ratio * min(1.0, dist / 0.06)
+            if best is None or score > best[0]:
+                best = (score, short, wing, credit, width, dist)
+    if not best:
+        return None
+    _score, short, wing, credit, width, dist = best
+    return short, wing, credit, width, dist
 
 def close_structure(st, key, struct, chain):
     cfg = UNDERLYINGS[struct["underlying"]]
@@ -176,34 +201,33 @@ def open_structure(st, und, cfg, chain, now):
         if not parsed:
             continue
         days = (parsed[0] - now).total_seconds() / 86400
-        if 2.0 <= days <= 9.0:
+        if 2.5 <= days <= 9.0:
             exps[name.split("-")[1]] = (parsed[0], days)
-    for exp_label, (exp_dt, days) in sorted(exps.items(), key=lambda kv: kv[1][1]):
+    for exp_label, (exp_dt, days) in sorted(exps.items(), key=lambda kv: abs(kv[1][1] - 5.0)):
         key = f"{und}-{exp_label}"
         if key in st["structures"] or exp_label in st["done_expiries"]:
             continue
-        legs_spec = [
-            ("P", spot * 0.93, "sell"), ("P", spot * 0.87, "buy"),
-            ("C", spot * 1.09, "sell"), ("C", spot * 1.15, "buy"),
-        ]
         legs = []
-        for typ, target, side in legs_spec:
-            leg = pick_leg(chain, und, exp_label, typ, target)
-            if not leg:
+        total_credit = 0.0
+        width = 0.0
+        for typ in ("P", "C"):
+            picked = pick_spread(chain, und, exp_label, typ, spot)
+            if not picked:
                 legs = None; break
-            name, strike, bid, ask, iv = leg
-            legs.append({"symbol": name, "strike": strike, "type": typ,
-                         "side": side, "bid": bid, "ask": ask, "iv": iv})
+            short, wing, credit, w, dist = picked
+            total_credit += credit
+            width = max(width, w)
+            legs.append({**short, "side": "sell"})
+            legs.append({**wing, "side": "buy"})
+            log(und, exp_label, typ, f"short={short['strike']:.0f} wing={wing['strike']:.0f}",
+                f"dist={dist:.3f} credit={credit:.1f} width={w:.0f}")
         if not legs:
-            log(und, exp_label, "no clean legs"); continue
-        credit = sum((l["bid"] if l["side"] == "sell" else -l["ask"]) for l in legs)
-        width = max(legs[0]["strike"] - legs[1]["strike"],
-                    legs[3]["strike"] - legs[2]["strike"])
+            log(und, exp_label, "no clean spreads"); continue
+        credit = total_credit
         iv_avg = sum(l["iv"] for l in legs if l["side"] == "sell") / 2
         log(und, exp_label, f"spot={spot:.0f} rv={rv:.2f} iv={iv_avg:.0f}",
-            f"credit={credit:.1f} width={width:.0f}",
-            [(l["symbol"], l["side"]) for l in legs])
-        if credit < 0.035 * width:
+            f"credit={credit:.1f} width={width:.0f}")
+        if credit < 0.10 * width:
             log(und, "credit too thin"); continue
         if iv_avg < 45 or iv_avg < rv * 100 * 1.10:
             log(und, "iv not above realised"); continue
@@ -274,7 +298,13 @@ def main():
         hrs_exp = (exp_dt - now).total_seconds() / 3600
         log(key, f"spot={spot:.0f} buyback={cost:.1f} credit={credit:.1f}",
             f"shorts {short_put:.0f}/{short_call:.0f} hrs_exp={hrs_exp:.0f}")
-        if hours_left < 1.5:
+        width_now = max(
+            short_put - min(l["strike"] for l in struct["legs"] if l["type"] == "P"),
+            max(l["strike"] for l in struct["legs"] if l["type"] == "C") - short_call)
+        if credit < 0.08 * max(1.0, width_now):
+            log(key, "thin-credit structure: close")
+            close_structure(st, key, struct, chain)
+        elif hours_left < 1.5:
             log(key, "deadline flatten"); close_structure(st, key, struct, chain)
         elif spot < short_put or spot > short_call:
             log(key, "spot crossed short strike: stop")
